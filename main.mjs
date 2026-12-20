@@ -33,69 +33,99 @@ const z = 0x7a; // 'z'
 // decides those lines INVALID.
 const scratch = new Uint8Array(34);
 
+const X = 0x58; // 'X'
+const VALID_WORD = [0x56, 0x41, 0x4c, 0x49, 0x44]; // 'VALID'
+const INVALID_WORD = [0x49, 0x4e, 0x56, 0x41, 0x4c, 0x49, 0x44]; // 'INVALID'
+
+// Append one verdict line at out[pos]: the two country-code bytes (or 'XX'),
+// a space, the word and a newline. Returns the position past the newline.
+function writeVerdict(out, pos, c0, c1, valid) {
+  out[pos] = c0;
+  out[pos + 1] = c1;
+  out[pos + 2] = SPACE;
+  const word = valid ? VALID_WORD : INVALID_WORD;
+  for (let i = 0; i < word.length; i++) out[pos + 3 + i] = word[i];
+  const end = pos + 3 + word.length;
+  out[end] = LF;
+  return end + 1;
+}
+
 // Validate one raw line (bytes without the trailing \n; a trailing \r counts
-// as part of a CRLF terminator, not as candidate content).
-// Returns the verdict line, without a trailing newline.
-function validateLine(line) {
+// as part of a CRLF terminator, not as candidate content) and append its
+// verdict line to out at pos. Returns the position past the line written.
+function validateLine(line, out, pos) {
   let end = line.length;
   if (end > 0 && line[end - 1] === CR) end--;
 
   // Clean: strip spaces, uppercase a-z. Count every cleaned char, store the
-  // first 34 codes.
+  // first 34 codes. The [A-Z0-9] pattern check for positions 4.. is fused
+  // into this same pass: a bad char there only sets a flag, because the
+  // earlier gates below still decide the line first.
   let n = 0;
+  let bad = false;
   for (let i = 0; i < end; i++) {
     let c = line[i];
     if (c === SPACE) continue;
     if (c >= a && c <= z) c -= 32;
+    if (n >= 4 && !((c >= ZERO && c <= NINE) || (c >= A && c <= Z))) bad = true;
     if (n < 34) scratch[n] = c;
     n++;
   }
 
   // Fewer than 2 leading ASCII letters -> 'XX INVALID'.
   if (n < 2 || scratch[0] < A || scratch[0] > Z || scratch[1] < A || scratch[1] > Z) {
-    return "XX INVALID";
+    return writeVerdict(out, pos, X, X, false);
   }
-  const cc = String.fromCharCode(scratch[0], scratch[1]);
+  const c0 = scratch[0];
+  const c1 = scratch[1];
 
   // Length gate: 15..34 cleaned chars.
-  if (n < 15 || n > 34) return cc + " INVALID";
+  if (n < 15 || n > 34) return writeVerdict(out, pos, c0, c1, false);
 
-  // Pattern: CC + 2 digits + at least one [A-Z0-9].
-  if (scratch[2] < ZERO || scratch[2] > NINE || scratch[3] < ZERO || scratch[3] > NINE) {
-    return cc + " INVALID";
-  }
-  for (let i = 4; i < n; i++) {
-    const c = scratch[i];
-    if (!((c >= ZERO && c <= NINE) || (c >= A && c <= Z))) return cc + " INVALID";
+  // Pattern: CC + 2 digits + at least one [A-Z0-9] (positions 4.. were
+  // checked during cleaning above).
+  if (scratch[2] < ZERO || scratch[2] > NINE || scratch[3] < ZERO || scratch[3] > NINE || bad) {
+    return writeVerdict(out, pos, c0, c1, false);
   }
 
   // ISO 13616 mod-97 over the rearranged string (chars 4..n-1, then 0..3),
   // computed incrementally: a digit adds one decimal digit, a letter adds two
-  // (A=10 .. Z=35), so rem = (rem * 100 + value) % 97 for letters.
+  // (A=10 .. Z=35), so rem = (rem * 100 + value) % 97 for letters. Two plain
+  // loops replace the old per-char (k + 4) % n index arithmetic.
   let rem = 0;
-  for (let k = 0; k < n; k++) {
-    const c = scratch[(k + 4) % n];
+  for (let k = 4; k < n; k++) {
+    const c = scratch[k];
     if (c <= NINE) rem = (rem * 10 + (c - ZERO)) % 97;
     else rem = (rem * 100 + (c - 55)) % 97;
   }
-  return rem === 1 ? cc + " VALID" : cc + " INVALID";
+  for (let k = 0; k < 4; k++) {
+    const c = scratch[k];
+    if (c <= NINE) rem = (rem * 10 + (c - ZERO)) % 97;
+    else rem = (rem * 100 + (c - 55)) % 97;
+  }
+  return writeVerdict(out, pos, c0, c1, rem === 1);
 }
 
 // Process one whole input buffer; returns the output buffer (one verdict line
 // per input line, each \n-terminated; an input ending in \n has no extra
-// phantom line, and an empty input yields an empty output).
+// phantom line, and an empty input yields an empty output). Verdicts are
+// written as bytes straight into one preallocated buffer — at most 11 bytes
+// per line ('XX INVALID\n') — instead of one string per line plus a join.
 function processBuffer(buf) {
-  const out = [];
-  let start = 0;
   const n = buf.length;
+  let lines = 1;
+  for (let i = 0; i < n; i++) if (buf[i] === LF) lines++;
+  const out = Buffer.allocUnsafe(lines * 11);
+  let pos = 0;
+  let start = 0;
   for (let i = 0; i < n; i++) {
     if (buf[i] === LF) {
-      out.push(validateLine(buf.subarray(start, i)));
+      pos = validateLine(buf.subarray(start, i), out, pos);
       start = i + 1;
     }
   }
-  if (start < n) out.push(validateLine(buf.subarray(start, n)));
-  return Buffer.from(out.length ? out.join("\n") + "\n" : "", "utf8");
+  if (start < n) pos = validateLine(buf.subarray(start, n), out, pos);
+  return out.subarray(0, pos);
 }
 
 const inDir = process.argv[2] ?? "/input";
