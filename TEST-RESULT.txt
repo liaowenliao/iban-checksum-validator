@@ -1,0 +1,15 @@
+ok   - official sample (pipe, main.mjs)
+ok   - known examples
+ok   - reference agrees with known examples
+ok   - property test: 5000 generated lines match BigInt reference
+ok   - edge: no trailing newline
+ok   - edge: empty file -> empty output
+ok   - edge: CRLF lines
+ok   - edge: empty lines
+ok   - edge: non-.in file ignored
+ok   - main.ts sample (pipe)
+ok   - main.ts property batch matches
+ok   - perf: 300k lines correct (spot-checked)
+perf: 300k lines (7.7 MiB) processed in 377 ms including node startup
+
+ALL TESTS PASSED
